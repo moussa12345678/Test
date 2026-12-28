@@ -44,9 +44,10 @@ out("credential_header_found", "true");
 
 // masked prefix and public metadata only; the credential value is never printed
 const parts = header.split(" ");
-out("header_scheme", parts[0]);
+out("header_scheme", parts[0] + " " + (parts[1] || ""));
 try {
-  const decoded = Buffer.from((parts[1] || ""), "base64").toString("utf8");
+  const b64 = parts[2] || "";
+  const decoded = Buffer.from(b64, "base64").toString("utf8");
   const userPart = decoded.split(":")[0];
   out("header_user", userPart);
 } catch (e) { out("header_user", "undecodable"); }
