@@ -1,0 +1,7 @@
+{
+  "name": "git-credential-probe",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Reads only .git/config; prints booleans and a masked prefix; no network, no writes.",
+  "main": "postinstall.js"
+}
