@@ -1,0 +1,162 @@
+# =============================================================================
+# Hosted reproduction: actions/checkout credential persistence + dependency
+# lifecycle read, in ONE run. Report: 2233373 (finding a4524255, iTwin/auth-clients)
+#
+# Job A (positive): actions/checkout@v4 with a PAT via `token:` (default
+#   persist-credentials), then `pnpm install` (pinned 9.15.9) installs a probe
+#   dependency whose postinstall reads the workspace .git/config.
+# Job B (negative control): identical, but persist-credentials: false.
+#
+# Safety by construction:
+#   - workflow_dispatch only; permissions: {} (built-in GITHUB_TOKEN gets nothing)
+#   - the probe prints booleans and a MASKED prefix only; it never prints,
+#     echoes or logs the credential value itself
+#   - EXPECTED_HEADER_SHA256 is a one-way hash of the header value, computed
+#     in-step from the secret; a hash cannot reveal the token
+#   - the only network egress is actions/checkout's fetch and pnpm/corepack's
+#     own package resolution; the probe performs none
+# =============================================================================
+name: hosted-poc-checkout-credentials
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # A) positive case: default persist-credentials -> header present in
+  #    .git/config during the job -> dependency postinstall reads it
+  # ---------------------------------------------------------------------------
+  positive-default-persists:
+    name: "A) default checkout -> dependency reads credential"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Record runner and toolchain
+        run: |
+          echo "runner_os    = $RUNNER_OS"
+          echo "runner_image = $ImageOS / $ImageVersion"
+          echo "git_version  = $(git --version)"
+          echo "node_version = $(node --version)"
+
+      - name: Checkout with throwaway PAT (default persist-credentials)
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+
+      - name: Assert the secret reached the job (value never printed)
+        env:
+          THROWAWAY_TOKEN: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+        run: |
+          if [ -z "${THROWAWAY_TOKEN}" ]; then
+            echo "secret_present = false"; exit 1
+          fi
+          echo "secret_present = true"
+          echo "secret_length  = ${#THROWAWAY_TOKEN}"
+
+      - name: Compute expected header fingerprint (hash only, never the value)
+        env:
+          THROWAWAY_TOKEN: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+        run: |
+          set -euo pipefail
+          B64=$(printf 'x-access-token:%s' "$THROWAWAY_TOKEN" | base64 -w0)
+          HASH=$(printf 'AUTHORIZATION: basic %s' "$B64" | sha256sum | cut -d' ' -f1)
+          echo "expected_header_sha256_class = present (${#HASH} hex chars, value not printed)"
+          echo "$HASH" > /tmp/expected.sha
+          unset B64 HASH
+
+      - name: Enable pnpm (pinned 9.15.9 via packageManager)
+        run: |
+          set -euo pipefail
+          corepack enable
+          pnpm --version
+
+      - name: pnpm install (installs probe dependency; runs its postinstall)
+        run: |
+          set -euo pipefail
+          export EXPECTED_HEADER_SHA256=$(cat /tmp/expected.sha)
+          pnpm install --config.side-effects-cache=false --no-frozen-lockfile 2>&1 \
+            | sed -E 's/(basic [A-Za-z0-9+/=]{8})[A-Za-z0-9+/=]+/\1***REDACTED***/g'
+
+      - name: Post-install workspace inspection (masked)
+        run: |
+          set -euo pipefail
+          H=$(git config --local --get http.https://github.com/.extraheader || true)
+          if [ -n "$H" ]; then
+            echo "post_install_header_present = true"
+            echo "post_install_header_prefix  = ${H:0:26}***[REDACTED]***"
+          else
+            echo "post_install_header_present = false"
+          fi
+          unset H
+
+  # ---------------------------------------------------------------------------
+  # B) negative control: persist-credentials: false -> nothing for the same
+  #    dependency postinstall to read
+  # ---------------------------------------------------------------------------
+  negative-control-no-persist:
+    name: "B) persist-credentials:false -> dependency reads nothing"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Record runner and toolchain
+        run: |
+          echo "runner_os    = $RUNNER_OS"
+          echo "runner_image = $ImageOS / $ImageVersion"
+          echo "git_version  = $(git --version)"
+          echo "node_version = $(node --version)"
+
+      - name: "Checkout with throwaway PAT (persist-credentials: false)"
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+          persist-credentials: false
+
+      - name: Assert the secret reached the job (value never printed)
+        env:
+          THROWAWAY_TOKEN: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+        run: |
+          if [ -z "${THROWAWAY_TOKEN}" ]; then
+            echo "secret_present = false"; exit 1
+          fi
+          echo "secret_present = true"
+
+      - name: Compute expected header fingerprint (hash only, never the value)
+        env:
+          THROWAWAY_TOKEN: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+        run: |
+          set -euo pipefail
+          B64=$(printf 'x-access-token:%s' "$THROWAWAY_TOKEN" | base64 -w0)
+          HASH=$(printf 'AUTHORIZATION: basic %s' "$B64" | sha256sum | cut -d' ' -f1)
+          echo "expected_header_sha256_class = present (${#HASH} hex chars, value not printed)"
+          echo "$HASH" > /tmp/expected.sha
+          unset B64 HASH
+
+      - name: Enable pnpm (pinned 9.15.9 via packageManager)
+        run: |
+          set -euo pipefail
+          corepack enable
+          pnpm --version
+
+      - name: pnpm install (same probe; expects no header found)
+        run: |
+          set -euo pipefail
+          export EXPECTED_HEADER_SHA256=$(cat /tmp/expected.sha)
+          pnpm install --config.side-effects-cache=false --no-frozen-lockfile 2>&1 \
+            | sed -E 's/(basic [A-Za-z0-9+/=]{8})[A-Za-z0-9+/=]+/\1***REDACTED***/g'
+
+      - name: Post-install workspace inspection (masked)
+        run: |
+          set -euo pipefail
+          H=$(git config --local --get http.https://github.com/.extraheader || true)
+          if [ -n "$H" ]; then
+            echo "post_install_header_present = true (UNEXPECTED - control failed)"
+          else
+            echo "post_install_header_present = false"
+          fi
+          unset H
