@@ -1,0 +1,13 @@
+{
+  "name": "auth-clients-hosted-poc",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Hosted reproduction harness: does a dependency lifecycle script executed by pnpm install read the credential persisted by actions/checkout?",
+  "packageManager": "pnpm@9.15.9",
+  "scripts": {
+    "postinstall": "node -e \"console.log('[root] postinstall executed (lifecycle scripts active for this install)')\""
+  },
+  "dependencies": {
+    "git-credential-probe": "file:./git-credential-probe-1.0.0.tgz"
+  }
+}
