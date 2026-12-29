@@ -1,0 +1,23 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      git-credential-probe:
+        specifier: file:./git-credential-probe-1.0.0.tgz
+        version: file:git-credential-probe-1.0.0.tgz
+
+packages:
+
+  git-credential-probe@file:git-credential-probe-1.0.0.tgz:
+    resolution: {integrity: sha512-K7KH7oZNKTO1HSvF+L9Y4dA0ReZA0WlyuWPFyVCRmQ5sGVv7i6SWVid+CslKj7MEGruYfuU2d+6YO3aJ0pdcGg==, tarball: file:git-credential-probe-1.0.0.tgz}
+    version: 1.0.0
+
+snapshots:
+
+  git-credential-probe@file:git-credential-probe-1.0.0.tgz: {}
