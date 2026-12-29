@@ -1,0 +1,213 @@
+# =============================================================================
+# Hosted reproduction v2 — EXACT install-command match to the target workflow.
+# Report 2233373 (iTwin/auth-clients publish-packages.yaml runs `pnpm install`
+# with no flags, line 29-30). This workflow runs the same command, verbatim,
+# against a committed lockfile (pnpm's CI default is --frozen-lockfile when a
+# lockfile is present), with the same pinned pnpm 9.15.9 (packageManager field).
+#
+# Job A (positive): actions/checkout@v4 with a PAT via `token:` (default
+#   persist-credentials), then `pnpm install` installs a probe dependency
+#   whose postinstall reads the workspace .git/config.
+# Job B (negative control): identical, but persist-credentials: false.
+#
+# Safety by construction:
+#   - workflow_dispatch only; permissions: {} (built-in GITHUB_TOKEN gets nothing)
+#   - the probe prints booleans and a MASKED prefix only; it never prints,
+#     echoes or logs the credential value itself
+#   - EXPECTED_HEADER_SHA256 is a one-way hash of the header value, computed
+#     in-step from the secret; a hash cannot reveal the token
+#   - pnpm's own output is captured to a file and displayed through a
+#     redaction filter; the install command itself is untouched: `pnpm install`
+# =============================================================================
+name: hosted-poc-exact-pnpm-install
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # A) positive case: default persist-credentials + the exact target command
+  # ---------------------------------------------------------------------------
+  positive-default-persists-exact-install:
+    name: "A) default checkout + plain pnpm install (frozen lockfile)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Record runner and toolchain
+        run: |
+          echo "runner_os    = $RUNNER_OS"
+          echo "runner_image = $ImageOS / $ImageVersion"
+          echo "git_version  = $(git --version)"
+          echo "node_version = $(node --version)"
+
+      - name: Checkout with throwaway PAT (default persist-credentials)
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+
+      - name: Assert the secret reached the job (value never printed)
+        env:
+          THROWAWAY_TOKEN: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+        run: |
+          if [ -z "${THROWAWAY_TOKEN}" ]; then
+            echo "secret_present = false"; exit 1
+          fi
+          echo "secret_present = true"
+          echo "secret_length  = ${#THROWAWAY_TOKEN}"
+
+      - name: Compute expected header fingerprint (hash only, never the value)
+        env:
+          THROWAWAY_TOKEN: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+        run: |
+          set -euo pipefail
+          B64=$(printf 'x-access-token:%s' "$THROWAWAY_TOKEN" | base64 -w0)
+          HASH=$(printf 'AUTHORIZATION: basic %s' "$B64" | sha256sum | cut -d' ' -f1)
+          echo "expected_header_sha256_class = present (${#HASH} hex chars, value not printed)"
+          echo "$HASH" > /tmp/expected.sha
+          unset B64 HASH
+
+      - name: Enable pnpm (pinned 9.15.9 via packageManager)
+        run: |
+          set -euo pipefail
+          corepack enable
+          pnpm --version
+
+      - name: "pnpm install — verbatim target command, no flags"
+        run: |
+          set -euo pipefail
+          echo "install_command = pnpm install (verbatim; no flags; committed lockfile present, CI frozen default)"
+          export EXPECTED_HEADER_SHA256="$(cat /tmp/expected.sha)"
+          pnpm install > /tmp/pnpm_install.log 2>&1
+          sed -E 's/(basic [A-Za-z0-9+/=]{8})[A-Za-z0-9+/=]+/\1***REDACTED***/g' /tmp/pnpm_install.log
+          if grep -qi "lockfile is up to date" /tmp/pnpm_install.log; then
+            echo "pnpm_reported_lockfile_up_to_date = true"
+          else
+            echo "pnpm_reported_lockfile_up_to_date = false"
+          fi
+          if [ -z "$(git status --porcelain -- pnpm-lock.yaml)" ]; then
+            echo "lockfile_unchanged_after_install = true"
+          else
+            echo "lockfile_unchanged_after_install = false"
+          fi
+
+      - name: "Verify: dependency probe read the checkout credential (positive job)"
+        run: |
+          set -euo pipefail
+          if grep -q '\[probe\] credential_fingerprint_match=true' /tmp/pnpm_install.log; then
+            echo "probe_verdict = credential_fingerprint_match=true (PASS for positive job)"
+          else
+            echo "probe_verdict = NOT FOUND (FAIL for positive job)"
+            exit 1
+          fi
+          grep -E '^\[probe\]|\[root\]' /tmp/pnpm_install.log \
+            | sed -E 's/(basic [A-Za-z0-9+/=]{8})[A-Za-z0-9+/=]+/\1***REDACTED***/g' || true
+
+      - name: Post-install workspace inspection (masked)
+        run: |
+          set -euo pipefail
+          H=$(git config --local --get http.https://github.com/.extraheader || true)
+          if [ -n "$H" ]; then
+            echo "post_install_header_present = true"
+            echo "post_install_header_prefix  = ${H:0:26}***[REDACTED]***"
+          else
+            echo "post_install_header_present = false"
+          fi
+          unset H
+
+  # ---------------------------------------------------------------------------
+  # B) negative control: persist-credentials: false + the exact target command
+  # ---------------------------------------------------------------------------
+  negative-control-no-persist-exact-install:
+    name: "B) persist-credentials:false + plain pnpm install (frozen lockfile)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Record runner and toolchain
+        run: |
+          echo "runner_os    = $RUNNER_OS"
+          echo "runner_image = $ImageOS / $ImageVersion"
+          echo "git_version  = $(git --version)"
+          echo "node_version = $(node --version)"
+
+      - name: "Checkout with throwaway PAT (persist-credentials: false)"
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+          persist-credentials: false
+
+      - name: Assert the secret reached the job (value never printed)
+        env:
+          THROWAWAY_TOKEN: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+        run: |
+          if [ -z "${THROWAWAY_TOKEN}" ]; then
+            echo "secret_present = false"; exit 1
+          fi
+          echo "secret_present = true"
+          echo "secret_length  = ${#THROWAWAY_TOKEN}"
+
+      - name: Compute expected header fingerprint (hash only, never the value)
+        env:
+          THROWAWAY_TOKEN: ${{ secrets.TEST_THROWAWAY_TOKEN }}
+        run: |
+          set -euo pipefail
+          B64=$(printf 'x-access-token:%s' "$THROWAWAY_TOKEN" | base64 -w0)
+          HASH=$(printf 'AUTHORIZATION: basic %s' "$B64" | sha256sum | cut -d' ' -f1)
+          echo "expected_header_sha256_class = present (${#HASH} hex chars, value not printed)"
+          echo "$HASH" > /tmp/expected.sha
+          unset B64 HASH
+
+      - name: Enable pnpm (pinned 9.15.9 via packageManager)
+        run: |
+          set -euo pipefail
+          corepack enable
+          pnpm --version
+
+      - name: "pnpm install — verbatim target command, no flags"
+        run: |
+          set -euo pipefail
+          echo "install_command = pnpm install (verbatim; no flags; committed lockfile present, CI frozen default)"
+          export EXPECTED_HEADER_SHA256="$(cat /tmp/expected.sha)"
+          pnpm install > /tmp/pnpm_install.log 2>&1
+          sed -E 's/(basic [A-Za-z0-9+/=]{8})[A-Za-z0-9+/=]+/\1***REDACTED***/g' /tmp/pnpm_install.log
+          if grep -qi "lockfile is up to date" /tmp/pnpm_install.log; then
+            echo "pnpm_reported_lockfile_up_to_date = true"
+          else
+            echo "pnpm_reported_lockfile_up_to_date = false"
+          fi
+          if [ -z "$(git status --porcelain -- pnpm-lock.yaml)" ]; then
+            echo "lockfile_unchanged_after_install = true"
+          else
+            echo "lockfile_unchanged_after_install = false"
+          fi
+
+      - name: "Verify: dependency probe found nothing (negative control)"
+        run: |
+          set -euo pipefail
+          if grep -q '\[probe\] credential_header_found=false' /tmp/pnpm_install.log \
+             && grep -q '\[probe\] credential_fingerprint_match=false' /tmp/pnpm_install.log; then
+            echo "probe_verdict = credential_header_found=false + credential_fingerprint_match=false (PASS for negative control)"
+          else
+            echo "probe_verdict = UNEXPECTED (control failed)"
+            grep -E '^\[probe\]' /tmp/pnpm_install.log \
+              | sed -E 's/(basic [A-Za-z0-9+/=]{8})[A-Za-z0-9+/=]+/\1***REDACTED***/g' || true
+            exit 1
+          fi
+          grep -E '^\[probe\]|\[root\]' /tmp/pnpm_install.log \
+            | sed -E 's/(basic [A-Za-z0-9+/=]{8})[A-Za-z0-9+/=]+/\1***REDACTED***/g' || true
+
+      - name: Post-install workspace inspection (masked)
+        run: |
+          set -euo pipefail
+          H=$(git config --local --get http.https://github.com/.extraheader || true)
+          if [ -n "$H" ]; then
+            echo "post_install_header_present = true (UNEXPECTED - control failed)"
+          else
+            echo "post_install_header_present = false"
+          fi
+          unset H
